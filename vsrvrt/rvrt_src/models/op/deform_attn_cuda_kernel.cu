@@ -464,18 +464,19 @@ void deformable_col2im_coord(
       }));
 }
 
-template <typename scalar_t>
+// h and w may be more precise than the data: a half has steps of 1/16 pixel from 64 on, 1/8 from 128 on
+template <typename scalar_t, typename coord_t>
 __device__ scalar_t dmcn_im2col_bilinear(const scalar_t *bottom_data, const int data_width,
-                                         const int height, const int width, scalar_t h, scalar_t w)
+                                         const int height, const int width, coord_t h, coord_t w)
 {
   int h_low = floor(h);
   int w_low = floor(w);
   int h_high = h_low + 1;
   int w_high = w_low + 1;
 
-  scalar_t lh = h - h_low;
-  scalar_t lw = w - w_low;
-  scalar_t hh = 1 - lh, hw = 1 - lw;
+  coord_t lh = h - h_low;
+  coord_t lw = w - w_low;
+  coord_t hh = 1 - lh, hw = 1 - lw;
 
   scalar_t v1 = 0;
   if (h_low >= 0 && w_low >= 0)
@@ -490,10 +491,9 @@ __device__ scalar_t dmcn_im2col_bilinear(const scalar_t *bottom_data, const int 
   if (h_high <= height - 1 && w_high <= width - 1)
     v4 = bottom_data[h_high * data_width + w_high];
 
-  scalar_t w1 = hh * hw, w2 = hh * lw, w3 = lh * hw, w4 = lh * lw;
+  coord_t w1 = hh * hw, w2 = hh * lw, w3 = lh * hw, w4 = lh * lw;
 
-  scalar_t val = (w1 * v1 + w2 * v2 + w3 * v3 + w4 * v4);
-  return val;
+  return static_cast<scalar_t>(w1 * v1 + w2 * v2 + w3 * v3 + w4 * v4);
 }
 
 template <typename scalar_t>
@@ -612,8 +612,9 @@ __global__ void modulated_deformable_im2col_gpu_kernel(const int n,
         const scalar_t offset_w = data_offset_ptr[data_offset_w_ptr];
         const scalar_t mask = data_mask_ptr[data_mask_hw_ptr];
         scalar_t val = static_cast<scalar_t>(0);
-        const scalar_t h_im = h_in + i * dilation_h + offset_h;
-        const scalar_t w_im = w_in + j * dilation_w + offset_w;
+        using coord_t = decltype(scalar_t() + 0.0f); // float for half
+        const coord_t h_im = static_cast<coord_t>(offset_h) + (h_in + i * dilation_h);
+        const coord_t w_im = static_cast<coord_t>(offset_w) + (w_in + j * dilation_w);
         //if (h_im >= 0 && w_im >= 0 && h_im < height && w_im < width) {
         if (h_im > -1 && w_im > -1 && h_im < height && w_im < width)
         {

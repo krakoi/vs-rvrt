@@ -41,6 +41,9 @@ def flow_warp(
         Tensor: Warped image or feature map.
     """
     n, _, h, w = x.size()
+    dtype = x.dtype
+    # positions in full precision: half precision only has steps of 1/8 pixel from pixel 128 on, 1/4 from 256 on
+    x, flow = x.float(), flow.float()
     # create mesh grid
     grid_y, grid_x = torch.meshgrid(
         torch.arange(0, h, dtype=x.dtype, device=x.device),
@@ -65,7 +68,7 @@ def flow_warp(
         align_corners=align_corners,
     )
 
-    return output
+    return output.to(dtype)
 
 
 def make_layer(block, num_blocks, **kwarg):
