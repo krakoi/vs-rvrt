@@ -414,8 +414,6 @@ def _create_filter_wrapper_preview(
 
     def process_frame(n, f):
         """Process frame n on-demand from cached chunks."""
-        import ctypes
-
         # Determine which chunk contains frame n
         stride = chunk_size - chunk_overlap
         chunk_idx = n // stride if stride > 0 else 0
@@ -450,35 +448,8 @@ def _create_filter_wrapper_preview(
         # Convert to numpy
         img = frame_tensor.cpu().numpy()
 
-        # Create output frame
         fout = f.copy()
-        h, w = img.shape[1], img.shape[2]
-
-        if is_float_input:
-            # RGBS output
-            for p in range(3):
-                ptr = fout.get_write_ptr(p)
-                stride = fout.get_stride(p)
-                addr = ptr.value
-                bytes_per_sample = 4
-                row_size = stride // bytes_per_sample
-                dst_buf = (ctypes.c_float * (row_size * h)).from_address(addr)
-                dst_arr = np.ctypeslib.as_array(dst_buf).reshape((h, row_size))
-                plane_data = img[p]
-                dst_arr[:, :w] = plane_data
-        else:
-            # RGB24 output
-            img = np.clip(img * 255.0, 0, 255).astype(np.uint8)
-            for p in range(3):
-                ptr = fout.get_write_ptr(p)
-                stride = fout.get_stride(p)
-                addr = ptr.value
-                buf_size = stride * h
-                dst_buf = (ctypes.c_uint8 * buf_size).from_address(addr)
-                dst_arr = np.ctypeslib.as_array(dst_buf).reshape((h, stride))
-                plane_data = img[p]
-                dst_arr[:, :w] = plane_data
-
+        _write_frame(img, fout, is_float_input)
         return fout
 
     # Create output clip
@@ -634,41 +605,12 @@ def _create_filter_wrapper(
     num_frames = output_tensor.shape[1]
 
     def process_frame(n, f):
-        import ctypes
-
         frame_tensor = output_tensor[0, n, ...]
 
         img = frame_tensor.cpu().numpy()
 
         fout = f.copy()
-        h, w = img.shape[1], img.shape[2]
-
-        if is_float_input:
-            # RGBS output: write float32 data directly
-            for p in range(3):
-                ptr = fout.get_write_ptr(p)
-                stride = fout.get_stride(p)
-                addr = ptr.value
-                bytes_per_sample = 4  # float32
-                row_size = stride // bytes_per_sample
-                # Create float32 buffer
-                dst_buf = (ctypes.c_float * (row_size * h)).from_address(addr)
-                dst_arr = np.ctypeslib.as_array(dst_buf).reshape((h, row_size))
-                plane_data = img[p]
-                dst_arr[:, :w] = plane_data
-        else:
-            # RGB24 output: convert to uint8
-            img = np.clip(img * 255.0, 0, 255).astype(np.uint8)
-            for p in range(3):
-                ptr = fout.get_write_ptr(p)
-                stride = fout.get_stride(p)
-                addr = ptr.value
-                buf_size = stride * h
-                dst_buf = (ctypes.c_uint8 * buf_size).from_address(addr)
-                dst_arr = np.ctypeslib.as_array(dst_buf).reshape((h, stride))
-                plane_data = img[p]
-                dst_arr[:, :w] = plane_data
-
+        _write_frame(img, fout, is_float_input)
         return fout
 
     out_width = src_clip.width * config.upscale
