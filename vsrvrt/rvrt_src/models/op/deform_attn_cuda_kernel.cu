@@ -766,6 +766,75 @@ __global__ void modulated_deformable_col2im_coord_gpu_kernel(const int n,
   }
 }
 
+// Attention of every pixel to its own sampled keys and values, straight from the im2col layout.
+// Neighbouring threads handle neighbouring pixels, so all reads and writes are coalesced.
+const int MAX_ATTN_ENTRIES = 64;
+
+template <typename scalar_t>
+__global__ void deform_attn_gpu_kernel(const int n, const scalar_t *q, const scalar_t *columns, scalar_t *output,
+                                       const int clip_size, const int channels, const int attn_dim,
+                                       const int attn_size, const int area, const float attn_scale)
+{
+  // columns: clip_size x (k, v) x channels x attn_size x area
+  const int clip_stride = 2 * channels * attn_size * area;
+  const int value_offset = channels * attn_size * area;
+
+  CUDA_KERNEL_LOOP(index, n)
+  {
+    const int pixel = index % area;
+    const int first_channel = (index / area) * attn_dim;
+    float attn[MAX_ATTN_ENTRIES];
+
+    float attn_max = -INFINITY;
+    for (int c = 0; c < clip_size; ++c)
+      for (int s = 0; s < attn_size; ++s)
+      {
+        const scalar_t *key = columns + c * clip_stride + (first_channel * attn_size + s) * area + pixel;
+        float score = 0;
+        for (int d = 0; d < attn_dim; ++d)
+          score += static_cast<float>(q[(first_channel + d) * area + pixel]) * static_cast<float>(key[d * attn_size * area]);
+        score *= attn_scale;
+        attn[c * attn_size + s] = score;
+        attn_max = fmaxf(attn_max, score);
+      }
+
+    float attn_sum = 0;
+    for (int e = 0; e < clip_size * attn_size; ++e)
+    {
+      attn[e] = expf(attn[e] - attn_max);
+      attn_sum += attn[e];
+    }
+
+    for (int d = 0; d < attn_dim; ++d)
+    {
+      float value = 0;
+      for (int c = 0; c < clip_size; ++c)
+        for (int s = 0; s < attn_size; ++s)
+          value += attn[c * attn_size + s] *
+                   static_cast<float>(columns[c * clip_stride + value_offset + ((first_channel + d) * attn_size + s) * area + pixel]);
+      output[(first_channel + d) * area + pixel] = static_cast<scalar_t>(value / attn_sum);
+    }
+  }
+}
+
+void deform_attn_cuda(const at::Tensor q, const at::Tensor columns, at::Tensor output,
+                      const int clip_size, const int channels, const int attn_head,
+                      const int attn_size, const int area, const float attn_scale)
+{
+  TORCH_CHECK(clip_size * attn_size <= MAX_ATTN_ENTRIES, "attention window too large");
+  const int num_kernels = attn_head * area;
+
+  AT_DISPATCH_FLOATING_TYPES_AND_HALF(
+      q.scalar_type(), "deform_attn_gpu", ([&] {
+        deform_attn_gpu_kernel<<<GET_BLOCKS(num_kernels), CUDA_NUM_THREADS, 0, at::cuda::getCurrentCUDAStream()>>>(
+            num_kernels, q.data_ptr<scalar_t>(), columns.data_ptr<scalar_t>(), output.data_ptr<scalar_t>(),
+            clip_size, channels, channels / attn_head, attn_size, area, attn_scale);
+      }));
+
+  const cudaError_t err = cudaGetLastError();
+  TORCH_CHECK(err == cudaSuccess, "error in deform_attn_cuda: ", cudaGetErrorString(err));
+}
+
 void modulated_deformable_im2col_cuda(
     const at::Tensor data_im, const at::Tensor data_offset, const at::Tensor data_mask,
     const int batch_size, const int channels, const int height_im, const int width_im,

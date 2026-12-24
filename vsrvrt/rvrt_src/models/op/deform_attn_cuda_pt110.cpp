@@ -60,6 +60,10 @@ void modulated_deformable_col2im_coord_cuda(
     const int dilation_w, const int deform_group, at::Tensor grad_offset,
     at::Tensor grad_mask);
 
+void deform_attn_cuda(const at::Tensor q, const at::Tensor columns, at::Tensor output,
+                      const int clip_size, const int channels, const int attn_head,
+                      const int attn_size, const int area, const float attn_scale);
+
 void deform_attn_cuda_forward(
     at::Tensor q, at::Tensor kv, at::Tensor offset, at::Tensor output,
     at::Tensor columns, at::Tensor attns, at::Tensor mask_ones, int kernel_h, int kernel_w, const int stride_h, const int stride_w,
@@ -76,20 +80,17 @@ void deform_attn_cuda_forward(
   const int width = kv.size(4);
   const int area = height * width;
 
-  const int attn_dim = channels / attn_head;
   const int attn_size = kernel_h * kernel_w;
-  const float attn_scale = pow(attn_dim, -0.5);
+  const float attn_scale = pow(channels / attn_head, -0.5);
 
   // resize inputs
-  q = q.view({batch, 1, attn_head, attn_dim, area}).permute({0, 2, 4, 1, 3}) * attn_scale; // batch x attn_head x (height*width) x 1 x attn_dim
+  q = q.contiguous().view({batch, channels, area});
   offset = offset.view({batch, clip_size, offset.size(1) / clip_size, area}); // batch x clip_size x (deform_groupxattn_sizex2) x (heightxwidht)
+  output = output.view({batch, channels, area});
 
-  output = output.view({batch, attn_head, attn_dim, height, width}).zero_();
-
-  // resize temporary columns and attns
-  columns = at::zeros({clip_size, kv_channels * attn_size, area}, q.options());
-  attns = at::zeros({attn_head, area, 1, clip_size * attn_size}, q.options());
-  mask_ones = at::ones({deform_group * attn_size, area}, q.options()); // batch x clip_size x (deform_group*attn_size) x (heightxwidth)
+  // temporary columns, every value is overwritten for each batch
+  columns = at::empty({clip_size, kv_channels * attn_size, area}, q.options());
+  mask_ones = at::ones({deform_group * attn_size, area}, q.options()); // (deform_group*attn_size) x (heightxwidth)
 
   for (int b = 0; b < batch; b++) { // 0->2,1->2, or, 1->3,0->3 // todo: refer to deformable_im2col_cuda and use `im2col_step` to speed up
     // grid_sample q and k according to offset
@@ -100,19 +101,8 @@ void deform_attn_cuda_forward(
         dilation_h, dilation_w, deform_group, columns[n]);
     }
 
-    // permuted copy for the matmuls; columns keeps the im2col layout, so the next batch writes into it directly
-    at::Tensor cols = columns.view({clip_size, 2, attn_head, attn_dim, attn_size, area})
-               .permute({1, 2, 5, 3, 0, 4}).flatten(4); // kv x attn_head x (height*width) x attn_dim x (clip_size*attn_size)
-
-    // calculate attention, (attn_head x (height*width) x 1 x attn_dim) @ (attn_head x (height*width) x attn_dim x (clip_size*attn_size))
-    attns = at::matmul(q[b], cols[0])
-                                    .softmax(-1); // (attn_head x (height*width) x 1 x (clip_size*attn_size))
-    // do attention
-    output[b] = at::matmul(attns, cols[1].transpose(2, 3)) // (attn_head x (height*width) x 1 x attn_dim)
-                            .transpose(1, 3).view({attn_head, attn_dim, height, width}); // (attn_head x attn_dim x height x width)
+    deform_attn_cuda(q[b], columns, output[b], clip_size, channels, attn_head, attn_size, area, attn_scale);
   }
-
-  output = output.view({batch, channels, height, width});
 }
 
 void deform_attn_cuda_backward(
