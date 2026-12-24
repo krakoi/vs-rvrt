@@ -202,10 +202,6 @@ class RVRTInference:
         # Run inference with tiling
         output = self._test_video(clip, tile_size, tile_overlap)
 
-        # Convert back to float32 if needed
-        if self.use_fp16:
-            output = output.float()
-
         return output
 
     def _get_available_vram(self) -> int:

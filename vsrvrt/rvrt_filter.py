@@ -202,9 +202,9 @@ def _chunk_weights(chunks: List[Tuple[int, int]], idx: int) -> torch.Tensor:
 
 
 def _write_frame(img: np.ndarray, fout: vs.VideoFrame, is_float: bool) -> None:
-    """Copy a (C, H, W) float32 image in [0, 1] into the planes of fout."""
+    """Copy a (C, H, W) image in [0, 1] into the planes of fout."""
     if not is_float:
-        img = np.clip(img * 255.0, 0, 255).astype(np.uint8)
+        img = np.clip(img.astype(np.float32) * 255.0, 0, 255).astype(np.uint8)
     for p in range(3):
         np.asarray(fout[p])[...] = img[p]
 
@@ -279,7 +279,7 @@ def _create_filter_wrapper_chunked(
                 tile_size=tile_size,
                 tile_overlap=tile_overlap,
             )
-        output_chunk = output_chunk[0, :num_frames].float().cpu()
+        output_chunk = output_chunk[0, :num_frames].cpu()
 
         del chunk_tensor
         if device_obj.type == "cuda":
@@ -305,7 +305,7 @@ def _create_filter_wrapper_chunked(
         for idx, (start, end) in enumerate(chunks):
             if start <= n < end:
                 w = weights[idx][n - start].item()
-                contrib = get_chunk(idx)[n - start] * w
+                contrib = get_chunk(idx)[n - start].float() * w
                 acc = contrib if acc is None else acc + contrib
                 weight_sum += w
         img = (acc / max(weight_sum, 1e-8)).numpy()
