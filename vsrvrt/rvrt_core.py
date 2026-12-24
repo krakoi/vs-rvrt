@@ -117,7 +117,8 @@ class RVRTInference:
 
     def _load_model(self) -> nn.Module:
         """Load or retrieve cached model."""
-        cache_key = self.config.task
+        # half() converts in place, so each precision needs its own model
+        cache_key = (self.config.task, self.use_fp16)
 
         if cache_key in RVRTInference._model_cache:
             print(f"Using cached model: {self.config.task}")
