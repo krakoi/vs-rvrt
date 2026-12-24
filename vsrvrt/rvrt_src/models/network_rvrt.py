@@ -1391,37 +1391,29 @@ class RVRT(nn.Module):
         feats["backward_2"] = torch.cat(feats["backward_2"], 1)
         feats["forward_2"] = torch.cat(feats["forward_2"], 1)
 
-        if self.cpu_cache:
-            outputs = []
-            for i in range(0, feats["shallow"].shape[1]):
-                hr = torch.cat([feats[k][:, i : i + 1, :, :, :] for k in feats], dim=2)
-                hr = self.reconstruction(hr.cuda())
-                hr = self.conv_last(
-                    self.upsampler(self.conv_before_upsampler(hr.transpose(1, 2)))
-                ).transpose(1, 2)
-                hr += torch.nn.functional.interpolate(
-                    lqs[:, i : i + 1, :, :, :].cuda(),
-                    size=hr.shape[-3:],
-                    mode="trilinear",
-                    align_corners=False,
-                )
-                hr = hr.cpu()
-                outputs.append(hr)
-                torch.cuda.empty_cache()
-
-            return torch.cat(outputs, dim=1)
-
-        else:
-            hr = torch.cat([feats[k] for k in feats], dim=2)
+        # one frame at a time (no layer here looks at other frames):
+        # all at once would set the VRAM peak of the whole network
+        outputs = []
+        for i in range(0, feats["shallow"].shape[1]):
+            hr = torch.cat([feats[k][:, i : i + 1, :, :, :] for k in feats], dim=2)
+            if self.cpu_cache:
+                hr = hr.cuda()
             hr = self.reconstruction(hr)
             hr = self.conv_last(
                 self.upsampler(self.conv_before_upsampler(hr.transpose(1, 2)))
             ).transpose(1, 2)
             hr += torch.nn.functional.interpolate(
-                lqs, size=hr.shape[-3:], mode="trilinear", align_corners=False
+                lqs[:, i : i + 1, :, :, :].to(hr.device),
+                size=hr.shape[-3:],
+                mode="trilinear",
+                align_corners=False,
             )
+            if self.cpu_cache:
+                hr = hr.cpu()
+                torch.cuda.empty_cache()
+            outputs.append(hr)
 
-            return hr
+        return torch.cat(outputs, dim=1)
 
     def forward(self, lqs):
         """Forward function for RVRT.
@@ -1450,26 +1442,21 @@ class RVRT(nn.Module):
         self.check_if_mirror_extended(lqs)
 
         # shallow feature extractions
-        feats = {}
-        if self.cpu_cache:
-            feats["shallow"] = []
-            for i in range(0, t // self.clip_size):
-                feat = self.feat_extract(
-                    lqs[:, i * self.clip_size : (i + 1) * self.clip_size, :, :, :]
-                ).cpu()
-                feats["shallow"].append(feat)
-            flows_forward, flows_backward = self.compute_flow(lqs_downsample)
+        # one clip at a time (the window is one frame deep), again to keep the VRAM peak low
+        feats = {"shallow": []}
+        for i in range(0, t // self.clip_size):
+            feat = self.feat_extract(
+                lqs[:, i * self.clip_size : (i + 1) * self.clip_size, :, :, :]
+            )
+            feats["shallow"].append(feat.cpu() if self.cpu_cache else feat)
+        flows_forward, flows_backward = self.compute_flow(lqs_downsample)
 
+        if self.cpu_cache:
             lqs = lqs.cpu()
             lqs_downsample = lqs_downsample.cpu()
             flows_backward = flows_backward.cpu()
             flows_forward = flows_forward.cpu()
             torch.cuda.empty_cache()
-        else:
-            feats["shallow"] = list(
-                torch.chunk(self.feat_extract(lqs), t // self.clip_size, dim=1)
-            )
-            flows_forward, flows_backward = self.compute_flow(lqs_downsample)
 
         # recurrent feature refinement
         updated_flows = {}
