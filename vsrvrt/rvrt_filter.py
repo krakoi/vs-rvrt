@@ -325,7 +325,8 @@ def _create_filter_wrapper_chunked(
         fpsden=src_clip.fps.denominator,
     )
 
-    return blank.std.ModifyFrame(blank, process_frame)
+    # blank has no colour properties (_Matrix, _Transfer, ...): take them from the source
+    return blank.std.ModifyFrame(blank, process_frame).std.CopyFrameProps(src_clip)
 
 
 def _create_filter_wrapper_preview(
@@ -493,7 +494,8 @@ def _create_filter_wrapper_preview(
         fpsden=src_clip.fps.denominator,
     )
 
-    return blank.std.ModifyFrame(blank, process_frame)
+    # blank has no colour properties (_Matrix, _Transfer, ...): take them from the source
+    return blank.std.ModifyFrame(blank, process_frame).std.CopyFrameProps(src_clip)
 
 
 def _create_filter_wrapper(
@@ -681,7 +683,8 @@ def _create_filter_wrapper(
         fpsden=src_clip.fps.denominator,
     )
 
-    return blank.std.ModifyFrame(blank, process_frame)
+    # blank has no colour properties (_Matrix, _Transfer, ...): take them from the source
+    return blank.std.ModifyFrame(blank, process_frame).std.CopyFrameProps(src_clip)
 
 
 def Denoise(
