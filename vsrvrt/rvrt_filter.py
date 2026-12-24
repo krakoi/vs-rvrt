@@ -19,7 +19,6 @@ def estimate_requirements(
     clip: vs.VideoNode,
     task: str = "denoise",
     model: Optional[str] = None,
-    use_fp16: bool = True,
 ) -> dict:
     """Estimate VRAM requirements and recommended settings for processing.
 
@@ -27,7 +26,6 @@ def estimate_requirements(
         clip: Input video clip
         task: Task type - 'denoise', 'deblur', or 'superres'
         model: Specific model name (optional, uses default for task if not specified)
-        use_fp16: Whether using FP16 precision
 
     Returns:
         dict with keys: recommended_tile_size, estimated_vram_gb, available_vram_gb,
@@ -50,7 +48,7 @@ def estimate_requirements(
         "upscale": config.upscale,
         "input_resolution": f"{W}x{H}",
         "total_frames": total_frames,
-        "use_fp16": use_fp16,
+        "use_fp16": _is_half(clip),
     }
 
     if device.type != "cuda":
@@ -69,7 +67,7 @@ def estimate_requirements(
     available = total_memory - allocated
     available_with_margin = int(available * VRAM_USAGE_MARGIN)
 
-    temp_inference = RVRTInference(config, use_fp16=use_fp16, device=device)
+    temp_inference = RVRTInference(config, use_fp16=_is_half(clip), device=device)
 
     min_frames = config.clip_size * 2
     max_possible = min(total_frames, MAX_TEMPORAL_TILE)
@@ -128,52 +126,20 @@ def estimate_requirements(
     return result
 
 
+def _is_half(clip: vs.VideoNode) -> bool:
+    """The input format picks the precision: RGBS runs in FP32, RGBH and RGB24 in FP16."""
+    return clip.format.id != vs.RGBS
+
+
 def _frame_to_tensor(frame: vs.VideoFrame) -> torch.Tensor:
-    """Convert Vapoursynth frame to PyTorch tensor.
+    """Convert an RGB24, RGBH or RGBS frame to a (1, C, H, W) tensor in [0, 1].
 
-    Supports both RGB24 (8-bit integer) and RGBS (32-bit float) formats.
-    Output is always float32 tensor in [0, 1] range.
+    RGBS gives a float32 tensor, RGBH and RGB24 a float16 one.
     """
-    import ctypes
-
-    width = frame.width
-    height = frame.height
-    fmt = frame.format
-
-    # Check if input is float format (RGBS) or integer (RGB24)
-    is_float = fmt.sample_type == vs.FLOAT
-    bytes_per_sample = fmt.bytes_per_sample
-
-    planes = []
-    for i in range(3):
-        ptr = frame.get_read_ptr(i)
-        stride = frame.get_stride(i)
-        addr = ptr.value
-
-        if is_float:
-            # RGBS: Read as float32
-            # Calculate actual row size in elements (not bytes)
-            row_size = stride // bytes_per_sample
-            # Create float32 buffer
-            buf = (ctypes.c_float * (row_size * height)).from_address(addr)
-            arr = np.ctypeslib.as_array(buf).reshape((height, row_size))
-            plane = arr[:, :width].copy()
-            # Already in [0, 1] range, no division needed
-        else:
-            # RGB24: Read as uint8
-            buf_size = stride * height
-            buf = (ctypes.c_uint8 * buf_size).from_address(addr)
-            arr = np.ctypeslib.as_array(buf).reshape((height, stride))
-            plane = arr[:, :width].copy()
-            # Convert to float32 and normalize to [0, 1]
-            plane = plane.astype(np.float32) / 255.0
-
-        planes.append(plane)
-
-    img = np.stack(planes, axis=0)
-    tensor = torch.from_numpy(img).unsqueeze(0)
-
-    return tensor
+    img = np.stack([np.asarray(frame[p]) for p in range(3)])
+    if frame.format.sample_type == vs.INTEGER:
+        img = (img.astype(np.float32) / 255.0).astype(np.float16)
+    return torch.from_numpy(img).unsqueeze(0)
 
 
 def _chunk_bounds(total_frames: int, chunk_size: int, chunk_overlap: int) -> List[Tuple[int, int]]:
@@ -215,7 +181,6 @@ def _create_filter_wrapper_chunked(
     tile_size: Optional[Tuple[int, int, int]],
     tile_overlap: Tuple[int, int, int],
     sigma: Optional[float],
-    use_fp16: bool,
     device: Optional[str],
     chunk_size: int = 64,
     chunk_overlap: int = 4,
@@ -238,7 +203,7 @@ def _create_filter_wrapper_chunked(
     device_obj = torch.device(
         device if device else ("cuda" if torch.cuda.is_available() else "cpu")
     )
-    inference = RVRTInference(config, use_fp16=use_fp16, device=device_obj)
+    inference = RVRTInference(config, use_fp16=_is_half(src_clip), device=device_obj)
 
     total_frames = src_clip.num_frames
     chunks = _chunk_bounds(total_frames, chunk_size, chunk_overlap)
@@ -314,7 +279,7 @@ def _create_filter_wrapper_chunked(
         return fout
 
     is_float_input = src_clip.format.sample_type == vs.FLOAT
-    output_format = vs.RGBS if is_float_input else vs.RGB24
+    output_format = src_clip.format.id
 
     blank = vs.core.std.BlankClip(
         width=src_clip.width * config.upscale,
@@ -335,7 +300,6 @@ def _create_filter_wrapper_preview(
     tile_size: Optional[Tuple[int, int, int]],
     tile_overlap: Tuple[int, int, int],
     sigma: Optional[float],
-    use_fp16: bool,
     device: Optional[str],
     chunk_size: int = 64,
     chunk_overlap: int = 4,
@@ -353,7 +317,7 @@ def _create_filter_wrapper_preview(
     device_obj = torch.device(
         device if device else ("cuda" if torch.cuda.is_available() else "cpu")
     )
-    inference = RVRTInference(config, use_fp16=use_fp16, device=device_obj)
+    inference = RVRTInference(config, use_fp16=_is_half(src_clip), device=device_obj)
 
     total_frames = src_clip.num_frames
 
@@ -385,7 +349,7 @@ def _create_filter_wrapper_preview(
     # Detect input format
     input_format = src_clip.format
     is_float_input = input_format.sample_type == vs.FLOAT
-    output_format = vs.RGBS if is_float_input else vs.RGB24
+    output_format = src_clip.format.id
 
     sigma_normalized = sigma / 255.0 if sigma is not None else None
 
@@ -475,7 +439,6 @@ def _create_filter_wrapper(
     tile_size: Optional[Tuple[int, int, int]],
     tile_overlap: Tuple[int, int, int],
     sigma: Optional[float],
-    use_fp16: bool,
     device: Optional[str],
     chunk_size: int = 64,
     chunk_overlap: int = 4,
@@ -512,7 +475,6 @@ def _create_filter_wrapper(
             tile_size,
             tile_overlap,
             sigma,
-            use_fp16,
             device,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
@@ -559,7 +521,6 @@ def _create_filter_wrapper(
             tile_size,
             tile_overlap,
             sigma,
-            use_fp16,
             device,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
@@ -570,9 +531,9 @@ def _create_filter_wrapper(
     # Detect input format
     input_format = src_clip.format
     is_float_input = input_format.sample_type == vs.FLOAT
-    output_format = vs.RGBS if is_float_input else vs.RGB24
+    output_format = src_clip.format.id
 
-    inference = RVRTInference(config, use_fp16=use_fp16, device=device_obj)
+    inference = RVRTInference(config, use_fp16=_is_half(src_clip), device=device_obj)
 
     if not quiet:
         print(f"RVRT: Loading {src_clip.num_frames} frames for processing...")
@@ -634,7 +595,6 @@ def Denoise(
     sigma: float = 12.0,
     tile_size: Optional[Tuple[int, int, int]] = None,
     tile_overlap: Tuple[int, int, int] = (2, 20, 20),
-    use_fp16: bool = True,
     device: Optional[str] = None,
     chunk_size: Optional[int] = None,
     chunk_overlap: Optional[int] = None,
@@ -645,11 +605,10 @@ def Denoise(
     """RVRT video denoising filter.
 
     Args:
-        clip: Input video clip (must be RGB format)
+        clip: Input video clip. RGBH and RGB24 are processed in half precision, RGBS in full precision
         sigma: Noise level for denoising (0-50, default: 12)
         tile_size: Optional tuple of (T, H, W) for tiling. None for automatic.
         tile_overlap: Overlap for tiling as (T, H, W)
-        use_fp16: Use FP16 precision for faster inference (default: True)
         device: Device to use ('cuda' or 'cpu'). None for auto.
         chunk_size: Number of frames per chunk for long videos. None for default (64).
         chunk_overlap: Overlapping frames between chunks. None for default (4).
@@ -660,14 +619,11 @@ def Denoise(
     if not isinstance(clip, vs.VideoNode):
         raise vs.Error("Denoise: clip must be a VideoNode")
 
-    if clip.format.color_family != vs.RGB:
-        raise vs.Error("Denoise: input must be RGB format")
+    if clip.format.id not in (vs.RGB24, vs.RGBH, vs.RGBS):
+        raise vs.Error("Denoise: input must be RGBH (half precision), RGBS (full precision) or RGB24")
 
     if not 0 <= sigma <= 50:
         raise vs.Error("Denoise: sigma must be between 0 and 50")
-
-    if use_fp16 and not torch.cuda.is_available():
-        raise vs.Error("Denoise: FP16 requires CUDA, but CUDA is not available")
 
     task = get_default_task("denoise")
     config = get_config(task)
@@ -678,7 +634,6 @@ def Denoise(
         tile_size=tile_size,
         tile_overlap=tile_overlap,
         sigma=sigma,
-        use_fp16=use_fp16,
         device=device,
         chunk_size=chunk_size if chunk_size is not None else 64,
         chunk_overlap=chunk_overlap if chunk_overlap is not None else 4,
@@ -693,7 +648,6 @@ def Deblur(
     model: str = "gopro",
     tile_size: Optional[Tuple[int, int, int]] = None,
     tile_overlap: Tuple[int, int, int] = (2, 20, 20),
-    use_fp16: bool = True,
     device: Optional[str] = None,
     chunk_size: Optional[int] = None,
     chunk_overlap: Optional[int] = None,
@@ -704,11 +658,10 @@ def Deblur(
     """RVRT video deblurring filter.
 
     Args:
-        clip: Input video clip (must be RGB format)
+        clip: Input video clip. RGBH and RGB24 are processed in half precision, RGBS in full precision
         model: Model to use ('gopro' or 'dvd')
         tile_size: Optional tuple of (T, H, W) for tiling. None for automatic.
         tile_overlap: Overlap for tiling as (T, H, W)
-        use_fp16: Use FP16 precision for faster inference (default: True)
         device: Device to use ('cuda' or 'cpu'). None for auto.
         chunk_size: Number of frames per chunk for long videos. None for default (64).
         chunk_overlap: Overlapping frames between chunks. None for default (4).
@@ -719,8 +672,8 @@ def Deblur(
     if not isinstance(clip, vs.VideoNode):
         raise vs.Error("Deblur: clip must be a VideoNode")
 
-    if clip.format.color_family != vs.RGB:
-        raise vs.Error("Deblur: input must be RGB format")
+    if clip.format.id not in (vs.RGB24, vs.RGBH, vs.RGBS):
+        raise vs.Error("Deblur: input must be RGBH (half precision), RGBS (full precision) or RGB24")
 
     model_map = {
         "gopro": "005_RVRT_videodeblurring_GoPro_16frames",
@@ -730,9 +683,6 @@ def Deblur(
     if model.lower() not in model_map:
         raise vs.Error(f"Deblur: unknown model '{model}'")
 
-    if use_fp16 and not torch.cuda.is_available():
-        raise vs.Error("Deblur: FP16 requires CUDA, but CUDA is not available")
-
     config = get_config(model_map[model.lower()])
 
     return _create_filter_wrapper(
@@ -741,7 +691,6 @@ def Deblur(
         tile_size=tile_size,
         tile_overlap=tile_overlap,
         sigma=None,
-        use_fp16=use_fp16,
         device=device,
         chunk_size=chunk_size if chunk_size is not None else 64,
         chunk_overlap=chunk_overlap if chunk_overlap is not None else 4,
@@ -757,7 +706,6 @@ def SuperRes(
     model: str = "reds",
     tile_size: Optional[Tuple[int, int, int]] = None,
     tile_overlap: Tuple[int, int, int] = (2, 20, 20),
-    use_fp16: bool = True,
     device: Optional[str] = None,
     chunk_size: Optional[int] = None,
     chunk_overlap: Optional[int] = None,
@@ -768,12 +716,11 @@ def SuperRes(
     """RVRT video super-resolution filter.
 
     Args:
-        clip: Input video clip (must be RGB format)
+        clip: Input video clip. RGBH and RGB24 are processed in half precision, RGBS in full precision
         scale: Upscaling factor (must be 4)
         model: Model to use ('reds', 'vimeo_bi', or 'vimeo_bd')
         tile_size: Optional tuple of (T, H, W) for tiling. None for automatic.
         tile_overlap: Overlap for tiling as (T, H, W)
-        use_fp16: Use FP16 precision for faster inference (default: True)
         device: Device to use ('cuda' or 'cpu'). None for auto.
         chunk_size: Number of frames per chunk for long videos. None for default (64).
         chunk_overlap: Overlapping frames between chunks. None for default (4).
@@ -784,8 +731,8 @@ def SuperRes(
     if not isinstance(clip, vs.VideoNode):
         raise vs.Error("SuperRes: clip must be a VideoNode")
 
-    if clip.format.color_family != vs.RGB:
-        raise vs.Error("SuperRes: input must be RGB format")
+    if clip.format.id not in (vs.RGB24, vs.RGBH, vs.RGBS):
+        raise vs.Error("SuperRes: input must be RGBH (half precision), RGBS (full precision) or RGB24")
 
     if scale != 4:
         raise vs.Error("SuperRes: scale must be 4")
@@ -799,9 +746,6 @@ def SuperRes(
     if model.lower() not in model_map:
         raise vs.Error(f"SuperRes: unknown model '{model}'")
 
-    if use_fp16 and not torch.cuda.is_available():
-        raise vs.Error("SuperRes: FP16 requires CUDA, but CUDA is not available")
-
     config = get_config(model_map[model.lower()])
 
     return _create_filter_wrapper(
@@ -810,7 +754,6 @@ def SuperRes(
         tile_size=tile_size,
         tile_overlap=tile_overlap,
         sigma=None,
-        use_fp16=use_fp16,
         device=device,
         chunk_size=chunk_size if chunk_size is not None else 64,
         chunk_overlap=chunk_overlap if chunk_overlap is not None else 4,

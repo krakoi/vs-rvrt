@@ -7,11 +7,11 @@ A Vapoursynth plugin wrapper for RVRT (Recurrent Video Restoration Transformer),
 - **Video Denoising**: Non-blind denoising with tunable sigma parameter (0-50)
 - **Video Deblurring**: Support for both GoPro and DVD dataset models
 - **Video Super-Resolution**: 4x upscaling with multiple model variants (Extreme VRAM usage)
-- **FP16 Support**: Half-precision for faster inference and 50% VRAM reduction, optional FP32
+- **FP16 Support**: The input format picks the precision: RGBH runs in half precision (faster, half the VRAM), RGBS in full precision
 - **Preview Mode**: Lazy chunk processing for faster preview in vspreview (still slow though)
 - **Flexible Chunking**: Control chunk size, overlap, and processing strategy
 - **Automatic Tiling**: VRAM-aware automatic tiling to handle large videos (may not be perfect)
-- **RGBS Format**: Full support for 32-bit float RGB
+- **Formats**: RGBH, RGBS and RGB24 (processed in half precision); the output has the format of the input
 - **Pre-built Binaries**: No compilation required for PyPI installs
 
 ## Requirements
@@ -76,7 +76,7 @@ If you need to build from source (e.g., for development or unsupported platforms
 
 ```python
 # Convert to RGB (required)
-clip = clip.resize.Bicubic(format=vs.RGB24) # or RGBS
+clip = clip.resize.Bicubic(format=vs.RGBH) # half precision, or RGBS for full precision
 
 # Video Denoising (sigma: 0-50)
 denoised = vsrvrt.Denoise(clip, sigma=12.0)
@@ -94,11 +94,10 @@ upscaled = vsrvrt.SuperRes(clip, scale=4, model="reds")  # or "vimeo_bi", "vimeo
 
 ```python
 vsrvrt.Denoise(
-    clip: vs.VideoNode,             # Input clip (RGB format)
+    clip: vs.VideoNode,             # Input clip (RGBH, RGBS or RGB24)
     sigma: float = 12.0,            # Noise level (0-50, default: 12)
     tile_size: Tuple[int, int, int] = (64,256,256),    # (Temporal, Height, Width), None for auto
     tile_overlap: Tuple[int, int, int] = (2, 20, 20),  # Overlap for tiling
-    use_fp16: [bool] = True,        # Use FP16 precision, (default: True)
     device: [str] = None,           # 'cuda', 'cpu', or auto
     chunk_size: [int] = None,       # Frames per chunk (default: 64)
     chunk_overlap: [int] = None,    # Overlapping frames (default: 4)
@@ -111,11 +110,10 @@ vsrvrt.Denoise(
 
 ```python
 vsrvrt.Deblur(
-    clip: vs.VideoNode,             # Input clip (RGB format)
+    clip: vs.VideoNode,             # Input clip (RGBH, RGBS or RGB24)
     model: str = "gopro",           # 'gopro' or 'dvd'
     tile_size: Tuple[int, int, int] = None,
     tile_overlap: Tuple[int, int, int] = (2, 20, 20),
-    use_fp16: [bool] = True,
     device: [str] = None,
     chunk_size: [int] = None,
     chunk_overlap: [int] = None,
@@ -128,12 +126,11 @@ vsrvrt.Deblur(
 
 ```python
 vsrvrt.SuperRes(
-    clip: vs.VideoNode,             # Input clip (RGB format)
+    clip: vs.VideoNode,             # Input clip (RGBH, RGBS or RGB24)
     scale: int = 4,                 # Must be 4 (only 4x models available)
     model: str = "reds",            # 'reds', 'vimeo_bi', or 'vimeo_bd'
     tile_size: Optional[Tuple[int, int, int]] = None,
     tile_overlap: Tuple[int, int, int] = (2, 20, 20),
-    use_fp16: bool = True,
     device: Optional[str] = None,
     chunk_size: Optional[int] = None,
     chunk_overlap: Optional[int] = None,
@@ -238,7 +235,7 @@ Update your NVIDIA drivers from https://www.nvidia.com/Download/index.aspx
 
 ## Performance Tips
 
-1. **Use FP16**: Enable for 2x speedup and 50% VRAM reduction
+1. **Use FP16**: Pass an RGBH clip instead of RGBS for faster inference and 50% VRAM reduction
 2. **Preview Mode**: Use `preview_mode=True` in vspreview for instant feedback
 3. **Adjust Tiling**: If you get OOM errors, reduce `tile_size`
 4. **Chunk Size**: Larger chunks = better quality but more VRAM. Default 64 is a good balance.

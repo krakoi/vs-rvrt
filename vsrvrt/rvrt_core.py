@@ -190,10 +190,8 @@ class RVRTInference:
             )
             clip = torch.cat([clip, sigma_map], dim=2)
 
-        # Move to device and convert to FP16 if enabled
-        clip = clip.to(self.device)
-        if self.use_fp16 and self.device.type == "cuda":
-            clip = clip.half()
+        # Move to device, in the precision of the model
+        clip = clip.to(self.device, next(self.model.parameters()).dtype)
 
         # Automatic tiling if not specified
         if tile_size is None:
