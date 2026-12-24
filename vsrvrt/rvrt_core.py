@@ -236,7 +236,8 @@ class RVRTInference:
         ref_pixels = 256 * 256
         pixel_scale = tile_pixels / ref_pixels
 
-        per_frame_base = 0.125 * 1e9 * pixel_scale
+        # measured in FP16, FP32 needs twice as much
+        per_frame_base = 0.125 * 1e9 * pixel_scale * bytes_per_elem / 2
 
         if self.config.upscale > 1:
             output_scale = self.config.upscale**2
