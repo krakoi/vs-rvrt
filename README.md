@@ -97,7 +97,7 @@ vsrvrt.Denoise(
     clip: vs.VideoNode,             # Input clip (RGBH, RGBS or RGB24)
     sigma: float = 12.0,            # Noise level (0-50, default: 12)
     tile_size: Tuple[int, int, int] = (64,256,256),    # (Temporal, Height, Width), None for auto
-    tile_overlap: Tuple[int, int, int] = (2, 20, 20),  # Overlap for tiling
+    tile_overlap: Tuple[int, int, int] = (2, 20, 20),  # Overlap for tiling (T, H, W), tiles crossfade over it
     device: [str] = None,           # 'cuda', 'cpu', or auto
     chunk_size: [int] = None,       # Frames per chunk (default: 64)
     chunk_overlap: [int] = None,    # Overlapping frames (default: 4)

@@ -1,5 +1,6 @@
 """Core RVRT inference wrapper with FP16 support and model management."""
 
+import math
 import os
 import sys
 import torch
@@ -17,6 +18,29 @@ from .model_configs import RVRTConfig, get_config
 SPATIAL_TILE_SIZE = 256
 MAX_TEMPORAL_TILE = 64
 VRAM_USAGE_MARGIN = 0.85
+
+
+def _tile_weights(starts: List[int], size: int, scale: int) -> List[torch.Tensor]:
+    """Blend weights along one axis for tiles of the given size at the given (sorted) starts.
+
+    Neighbouring tiles crossfade with a raised cosine over their whole actual overlap.
+    The weights of all tiles add up to 1 at every position.
+    """
+    starts = [s * scale for s in starts]
+    size *= scale
+    weights = [torch.ones(size) for _ in starts]
+    for i in range(1, len(starts)):
+        overlap = starts[i - 1] + size - starts[i]
+        if overlap > 0:
+            ramp = 0.5 - 0.5 * torch.cos(math.pi * (torch.arange(overlap) + 0.5) / overlap)
+            weights[i][:overlap] *= ramp
+            weights[i - 1][-overlap:] *= ramp.flip(0)
+
+    # More than two tiles can overlap near the end, where the last tile is shifted back
+    total = torch.zeros(starts[-1] + size)
+    for start, weight in zip(starts, weights):
+        total[start : start + size] += weight
+    return [w / total[s : s + size] for s, w in zip(starts, weights)]
 
 
 class RVRTInference:
@@ -435,41 +459,21 @@ class RVRTInference:
             max(0, w - size_patch_testing)
         ]
 
+        h_weights = _tile_weights(h_idx_list, min(size_patch_testing, h), sf)
+        w_weights = _tile_weights(w_idx_list, min(size_patch_testing, w), sf)
+
         # Allocate on CPU to save VRAM
         E = torch.zeros(b, d, c, h * sf, w * sf, device="cpu", dtype=lq.dtype)
-        W = torch.zeros_like(E)
 
-        for h_idx in h_idx_list:
-            for w_idx in w_idx_list:
+        for h_idx, h_weight in zip(h_idx_list, h_weights):
+            for w_idx, w_weight in zip(w_idx_list, w_weights):
                 in_patch = lq[
                     ...,
                     h_idx : h_idx + size_patch_testing,
                     w_idx : w_idx + size_patch_testing,
                 ]
                 out_patch = self._test_clip_no_spatial_tiling(in_patch)
-                out_patch_mask = torch.ones_like(out_patch)
-
-                # Apply spatial border blending: zero out overlapping regions
-                # This matches the original RVRT implementation
-                overlap_sf_h = overlap_size // 2 * sf
-                overlap_sf_w = overlap_size // 2 * sf
-
-                if h_idx < h_idx_list[-1]:
-                    # Not the last row: zero out the bottom
-                    out_patch[..., -overlap_sf_h:, :] *= 0
-                    out_patch_mask[..., -overlap_sf_h:, :] *= 0
-                if h_idx > h_idx_list[0]:
-                    # Not the first row: zero out the top
-                    out_patch[..., :overlap_sf_h, :] *= 0
-                    out_patch_mask[..., :overlap_sf_h, :] *= 0
-                if w_idx < w_idx_list[-1]:
-                    # Not the last column: zero out the right
-                    out_patch[..., :, -overlap_sf_w:] *= 0
-                    out_patch_mask[..., :, -overlap_sf_w:] *= 0
-                if w_idx > w_idx_list[0]:
-                    # Not the first column: zero out the left
-                    out_patch[..., :, :overlap_sf_w] *= 0
-                    out_patch_mask[..., :, :overlap_sf_w] *= 0
+                out_patch = out_patch * (h_weight[:, None] * w_weight).to(out_patch)
 
                 # Move to CPU and accumulate
                 E[
@@ -477,15 +481,9 @@ class RVRTInference:
                     h_idx * sf : (h_idx + size_patch_testing) * sf,
                     w_idx * sf : (w_idx + size_patch_testing) * sf,
                 ].add_(out_patch.cpu())
-                W[
-                    ...,
-                    h_idx * sf : (h_idx + size_patch_testing) * sf,
-                    w_idx * sf : (w_idx + size_patch_testing) * sf,
-                ].add_(out_patch_mask.cpu())
 
-        output = E.div_(W)
         # Keep output on CPU to be consistent with temporal tiling path
-        return output
+        return E
 
     def _test_clip_no_spatial_tiling(self, lq: torch.Tensor) -> torch.Tensor:
         """Test clip without spatial tiling.
